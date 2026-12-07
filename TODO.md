@@ -1,2 +1,2 @@
 
-[ ] Lançamento de FALTA condutor (tela de escala diária)
+[x] Lançamento de FALTA condutor (tela de escala diária)

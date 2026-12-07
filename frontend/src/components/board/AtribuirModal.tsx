@@ -12,6 +12,8 @@ interface Props {
   veiculosEscaladosIds: Set<number>;
   condutoresEscaladosIds: Set<number>;
   condutoresFeriasIds: Set<number>;
+  /** Folga/Falta lancada no dia, por condutor_id. */
+  condutoresAusentes: Map<number, "Folga" | "Falta">;
   onFechar: () => void;
   onConfirmar: (dados: { condutor_id: number | null; veiculo_id: number | null }) => void;
 }
@@ -86,6 +88,7 @@ export default function AtribuirModal({
   veiculosEscaladosIds,
   condutoresEscaladosIds,
   condutoresFeriasIds,
+  condutoresAusentes,
   onFechar,
   onConfirmar,
 }: Props) {
@@ -95,6 +98,7 @@ export default function AtribuirModal({
 
   const condutorSelecionado = condutores.find((c) => c.id === condutorId);
   const condutorSelecionadoEmFerias = condutorSelecionado != null && condutoresFeriasIds.has(condutorSelecionado.id);
+  const ausenciaSelecionado = condutorSelecionado != null ? condutoresAusentes.get(condutorSelecionado.id) : undefined;
 
   return (
     <div className="modal-fundo" onClick={onFechar}>
@@ -126,7 +130,7 @@ export default function AtribuirModal({
                 label={labelCondutor(c, empresas)}
                 selecionado={condutorId === c.id}
                 estado={c.id === condutorAtualId ? "atual" : condutoresEscaladosIds.has(c.id) ? "escalado" : "livre"}
-                riscado={condutoresFeriasIds.has(c.id)}
+                riscado={condutoresFeriasIds.has(c.id) || condutoresAusentes.has(c.id)}
                 onClick={() => setCondutorId(c.id)}
               />
             ))}
@@ -134,6 +138,12 @@ export default function AtribuirModal({
           {condutorSelecionadoEmFerias && (
             <div className="aviso-discreto" style={{ marginTop: "0.5rem" }}>
               Atencao: {labelCondutor(condutorSelecionado, empresas)} esta de ferias nessa data.
+            </div>
+          )}
+          {condutorSelecionado && ausenciaSelecionado && (
+            <div className="aviso-discreto" style={{ marginTop: "0.5rem" }}>
+              Atencao: {labelCondutor(condutorSelecionado, empresas)} esta com {ausenciaSelecionado.toLowerCase()} lancada
+              nessa data.
             </div>
           )}
         </div>

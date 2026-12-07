@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models import (
     Condutor,
-    CondutorFerias,
     DiaSemana,
     GrupoBase,
     GrupoRevezamento,
@@ -31,6 +30,7 @@ from app.models import (
     empresa_regiao,
 )
 from app.services.dia import dia_semana_from_date
+from app.services.frequencia import condutores_indisponiveis
 from app.services.recursos import fim_viagem, inicio_viagem, janelas_sobrepoem
 
 TEMPO_SAIDA_GARAGEM_MINUTOS = 60
@@ -657,12 +657,8 @@ def _atribuir_condutores(
     semana, mesmo que alguma vaga deles nao tenha gerado viagem hoje (giro por
     calendario, nao por quem efetivamente rodou).
     """
-    em_ferias = {
-        f.condutor_id
-        for f in db.query(CondutorFerias).filter(
-            CondutorFerias.data_inicio <= data, CondutorFerias.data_fim >= data
-        )
-    }
+    # ferias + Folga/Falta lancadas no dia (ver condutores_indisponiveis)
+    indisponiveis = condutores_indisponiveis(db, data)
     eh_fim_de_semana = dia_semana in _FIM_DE_SEMANA
     pendentes_periodo: dict[PeriodoCondutor, int] = {}
 
@@ -697,7 +693,7 @@ def _atribuir_condutores(
         for (_grupo_id, periodo), pernas in pernas_por_grupo_periodo.items():
             empresa_ids = empresas_por_regiao.get(pernas[0].regiao_id, [])
             condutor = _proximo_condutor_alfabetico(
-                db, pernas, periodo, viagens, em_ferias, empresa_ids, pendentes_periodo
+                db, pernas, periodo, viagens, indisponiveis, empresa_ids, pendentes_periodo
             )
             if condutor is None:
                 continue
@@ -724,7 +720,7 @@ def _atribuir_condutores(
             if slot is None:
                 continue  # carro fora de qualquer grupo de revezamento -- so manual
             revezamento, ordem = slot
-            condutor = _condutor_do_slot(revezamento, ordem, periodo, em_ferias)
+            condutor = _condutor_do_slot(revezamento, ordem, periodo, indisponiveis)
             if condutor is None:
                 continue
             veiculo = (
@@ -840,13 +836,13 @@ def _condutor_do_slot(
     revezamento: GrupoRevezamento,
     ordem: int,
     periodo: PeriodoCondutor,
-    em_ferias: set[int],
+    indisponiveis: set[int],
 ) -> Condutor | None:
     """Escolhe o condutor da vaga `ordem` desse `GrupoRevezamento`: a fila de
     condutores (`condutores`, na ordem cadastrada na tela Base) e deslocada
     por `deslocamento` posicoes -- indice = (ordem - deslocamento) % N. Nao
     substitui por outro condutor da fila se o da vez estiver indisponivel
-    (inativo/ferias/periodo errado): a vaga so fica sem condutor nesse
+    (inativo/ferias/folga/falta/periodo errado): a vaga so fica sem condutor nesse
     periodo, sem pular a vez de ninguem.
 
     Uma unica chamada decide o condutor de **todas** as pernas do carro nesse
@@ -866,7 +862,7 @@ def _condutor_do_slot(
 
     indice = (ordem - revezamento.deslocamento) % n
     condutor = condutores[indice].condutor
-    if condutor.status != StatusCondutor.ATIVO or condutor.periodo != periodo or condutor.id in em_ferias:
+    if condutor.status != StatusCondutor.ATIVO or condutor.periodo != periodo or condutor.id in indisponiveis:
         print(
             f"[geracao] grupo_revezamento_id={revezamento.id} vaga={ordem} periodo={periodo.value}: "
             f"condutor {condutor.nome} indisponivel, vaga fica sem condutor nesse periodo"
@@ -880,7 +876,7 @@ def _proximo_condutor_alfabetico(
     pernas: list[ViagemDia],
     periodo: PeriodoCondutor,
     viagens: list[ViagemDia],
-    em_ferias: set[int],
+    indisponiveis: set[int],
     empresa_ids: list[int],
     pendentes_periodo: dict[PeriodoCondutor, int],
 ) -> Condutor | None:
@@ -889,7 +885,7 @@ def _proximo_condutor_alfabetico(
     semana: ordena por nome os condutores ATIVOS do periodo/empresas
     elegiveis, e continua a partir de `RodizioCondutorFimDeSemana.ultimo_condutor_id`
     daquele periodo (ou do que ja avancou nesse mesmo laco, via
-    `pendentes_periodo`), ciclando -- pula quem estiver de ferias/indisponivel
+    `pendentes_periodo`), ciclando -- pula quem estiver de ferias/folga/falta/indisponivel
     sem travar. Uma unica chamada decide o condutor de todas as pernas
     (nunca uma escolha por perna, senao um carro com N viagens no dia
     receberia ate N condutores diferentes).
@@ -907,7 +903,7 @@ def _proximo_condutor_alfabetico(
         .order_by(Condutor.nome)
         .all()
     )
-    candidatos = [c for c in candidatos if c.id not in em_ferias]
+    candidatos = [c for c in candidatos if c.id not in indisponiveis]
     ids_pernas = [p.id for p in pernas]
     if not candidatos:
         print(f"[geracao] viagem_ids={ids_pernas} periodo={periodo.value}: sem condutor {periodo.value} disponivel")

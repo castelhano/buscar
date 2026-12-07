@@ -23,6 +23,8 @@ interface Props {
   onEditarPassageiro?: (passageiro: ViagemDiaPassageiro) => void;
   onAtribuir?: (dados: { viagemIds: number[]; condutorAtualId: number | null; veiculoAtualId: number | null }) => void;
   onLimparCondutorVeiculo?: (viagemIds: number[]) => void;
+  /** Abre o lancamento de falta do condutor do carro. */
+  onLancarFalta?: (condutorId: number) => void;
   onRemoverViagem?: (viagemId: number) => void;
   /** Dia travado: desabilita reposicionamento do carro (Editar, Cancelar,
    * Adicionar, etc ja saem desligados via ausencia dos handlers acima). */
@@ -50,6 +52,7 @@ export default function CarroCard({
   onEditarPassageiro,
   onAtribuir,
   onLimparCondutorVeiculo,
+  onLancarFalta,
   onRemoverViagem,
   bloqueado = false,
 }: Props) {
@@ -158,6 +161,15 @@ export default function CarroCard({
               onClick={() => onLimparCondutorVeiculo(pernas.map((v) => v.id))}
             >
               Limpar
+            </button>
+          )}
+          {onLancarFalta && condutor && (
+            <button
+              className="btn btn-sm btn-perigo"
+              title="Lanca falta do condutor (pode ser um periodo) e o retira dos carros desses dias"
+              onClick={() => onLancarFalta(condutor.id)}
+            >
+              Falta
             </button>
           )}
         </div>

@@ -3,6 +3,15 @@ export function formatarData(data: string): string {
   return `${dia}/${mes}/${ano.slice(2)}`;
 }
 
+/** Data de hoje (fuso local) em YYYY-MM-DD. */
+export function hojeIso(): string {
+  const data = new Date();
+  const ano = data.getFullYear();
+  const mes = String(data.getMonth() + 1).padStart(2, "0");
+  const dia = String(data.getDate()).padStart(2, "0");
+  return `${ano}-${mes}-${dia}`;
+}
+
 export function amanhaIso(): string {
   const data = new Date();
   data.setDate(data.getDate() + 1);

@@ -22,6 +22,7 @@ import type {
   DiaSemana,
   EstruturaBase,
   Empresa,
+  FaltaLancada,
   GrupoBase,
   GrupoRevezamento,
   Local,
@@ -53,6 +54,7 @@ import CancelarPassageiroModal from "../components/board/CancelarPassageiroModal
 import ConfirmarModal from "../components/board/ConfirmarModal";
 import ReordenarPosicaoModal from "../components/board/ReordenarPosicaoModal";
 import CopiarDiaModal from "../components/board/CopiarDiaModal";
+import LancarFaltaModal from "../components/board/LancarFaltaModal";
 
 function hoje() {
   return new Date().toISOString().slice(0, 10);
@@ -306,6 +308,19 @@ export default function AgendamentoDiaPage() {
     },
     onSuccess: invalidarDia,
   });
+  const lancarFalta = useMutation({
+    mutationFn: ({ condutorIds, inicio, fim }: { condutorIds: number[]; inicio: string; fim: string }) =>
+      api.post<FaltaLancada>("/viagens/faltas", { condutor_ids: condutorIds, inicio, fim }),
+    // o periodo pode cobrir outros dias alem do aberto -- invalida todos
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["viagens"] });
+      queryClient.invalidateQueries({ queryKey: ["sobras"] });
+    },
+  });
+  const desfazerAusencia = useMutation({
+    mutationFn: (condutorId: number) => api.delete(`/viagens/condutor/${condutorId}/ausencia`, { data }),
+    onSuccess: invalidarDia,
+  });
   const limparDia = useMutation({
     mutationFn: () => api.delete("/viagens/limpar", { data }),
     onSuccess: invalidarDia,
@@ -373,6 +388,7 @@ export default function AgendamentoDiaPage() {
   const [modalRemoverPassageiro, setModalRemoverPassageiro] = useState<number | null>(null);
   const [modalEditarPassageiro, setModalEditarPassageiro] = useState<ViagemDiaPassageiro | null>(null);
   const [modalCopiarDia, setModalCopiarDia] = useState(false);
+  const [modalFaltaCondutorIds, setModalFaltaCondutorIds] = useState<number[] | null>(null);
   const [modalLimparDia, setModalLimparDia] = useState(false);
   const [modalDestravarDia, setModalDestravarDia] = useState(false);
   const [modalRemoverRevezamentoId, setModalRemoverRevezamentoId] = useState<number | null>(null);
@@ -563,6 +579,8 @@ export default function AgendamentoDiaPage() {
   const condutoresFeriasIds = new Set(
     (ferias ?? []).filter((f) => f.data_inicio <= data && f.data_fim >= data).map((f) => f.condutor_id),
   );
+
+  const condutoresAusentes = new Map((sobrasQuery.data?.ausentes ?? []).map((a) => [a.condutor.id, a.tipo] as const));
 
   const condutoresEscaladosNoDia = (() => {
     const idsEscalados = new Set(
@@ -817,6 +835,7 @@ export default function AgendamentoDiaPage() {
                             onError: (e: unknown) => setErro(mensagemErro(e, "Erro ao limpar condutor/veiculo")),
                           })
                   }
+                  onLancarFalta={travado ? undefined : (condutorId) => setModalFaltaCondutorIds([condutorId])}
                   onRemoverViagem={
                     travado
                       ? undefined
@@ -966,7 +985,17 @@ export default function AgendamentoDiaPage() {
             onMarcarFolga={(ids) =>
               marcarFolga.mutate(ids, { onError: (e: unknown) => setErro(mensagemErro(e, "Erro ao marcar folga")) })
             }
-            aplicando={marcarFolga.isPending}
+            onLancarFalta={setModalFaltaCondutorIds}
+            onDesfazerAusencia={
+              travado
+                ? undefined
+                : (condutorId) =>
+                    desfazerAusencia.mutate(condutorId, {
+                      onError: (e: unknown) => setErro(mensagemErro(e, "Erro ao desfazer folga/falta")),
+                    })
+            }
+            aplicando={marcarFolga.isPending || lancarFalta.isPending || desfazerAusencia.isPending}
+            bloqueado={travado}
           />
         )}
 
@@ -1026,6 +1055,7 @@ export default function AgendamentoDiaPage() {
             )
           }
           condutoresFeriasIds={condutoresFeriasIds}
+          condutoresAusentes={condutoresAusentes}
           onFechar={() => setModalAtribuir(null)}
           onConfirmar={(dados) =>
             atribuir.mutate(
@@ -1033,6 +1063,24 @@ export default function AgendamentoDiaPage() {
               {
                 onSuccess: () => setModalAtribuir(null),
                 onError: (e: unknown) => setErro(mensagemErro(e, "Erro ao atribuir condutor/veiculo")),
+              },
+            )
+          }
+        />
+      )}
+
+      {modalFaltaCondutorIds !== null && (
+        <LancarFaltaModal
+          condutores={(condutores ?? []).filter((c) => modalFaltaCondutorIds.includes(c.id))}
+          dataInicial={data}
+          aplicando={lancarFalta.isPending}
+          onFechar={() => setModalFaltaCondutorIds(null)}
+          onConfirmar={({ inicio, fim }) =>
+            lancarFalta.mutate(
+              { condutorIds: modalFaltaCondutorIds, inicio, fim },
+              {
+                onSuccess: () => setModalFaltaCondutorIds(null),
+                onError: (e: unknown) => setErro(mensagemErro(e, "Erro ao lancar falta")),
               },
             )
           }

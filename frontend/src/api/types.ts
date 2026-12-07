@@ -289,6 +289,7 @@ export interface ViagemDia {
   ordem_exibicao: number | null;
   passageiros: ViagemDiaPassageiro[];
   condutor_em_ferias: boolean;
+  condutor_ausencia: "Folga" | "Falta" | null;
   conflito_horario: boolean;
   motivo_conflito_horario: string | null;
   intervalo_inicio: string | null;
@@ -405,10 +406,22 @@ export interface Frequencia {
   observacao: string | null;
 }
 
+export interface CondutorAusente {
+  condutor: Condutor;
+  tipo: "Folga" | "Falta";
+}
+
 export interface Sobras {
   condutores: Condutor[];
   veiculos_manha: Veiculo[];
   veiculos_tarde: Veiculo[];
+  ausentes: CondutorAusente[];
+}
+
+export interface FaltaLancada {
+  dias_lancados: number;
+  dias_ferias_ignorados: number;
+  carros_liberados: number;
 }
 
 export interface UsuarioDesconsiderado {

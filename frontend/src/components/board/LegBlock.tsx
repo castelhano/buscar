@@ -44,6 +44,7 @@ export default function LegBlock({
   const avisos: string[] = [];
   if (foraDoPeriodo) avisos.push(`Perna de periodo diferente (${periodoDaPerna})`);
   if (viagem.condutor_em_ferias) avisos.push("Condutor em ferias nessa data");
+  if (viagem.condutor_ausencia) avisos.push(`Condutor com ${viagem.condutor_ausencia.toLowerCase()} lancada nessa data`);
   if (viagem.conflito_horario) avisos.push(viagem.motivo_conflito_horario ?? "Conflito de horario");
   if (usuariosOcupados > viagem.capacidade_usuarios) avisos.push("Usuarios acima da capacidade do veiculo");
   if (acompanhantesOcupados > viagem.capacidade_acompanhantes) avisos.push("Acompanhantes acima da capacidade do veiculo");

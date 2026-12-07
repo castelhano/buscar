@@ -350,6 +350,7 @@ class ViagemDiaRead(ORMModel):
     ordem_exibicao: int | None
     passageiros: list[ViagemDiaPassageiroRead] = []
     condutor_em_ferias: bool = False
+    condutor_ausencia: StatusFrequencia | None = None
     conflito_horario: bool = False
     motivo_conflito_horario: str | None = None
     intervalo_inicio: dt.time | None = None
@@ -594,10 +595,29 @@ class FrequenciaRead(ORMModel):
 # Sobras (carros/condutores nao escalados no dia)
 # --------------------------------------------------------------------------
 
+class CondutorAusenteRead(BaseModel):
+    condutor: CondutorRead
+    tipo: StatusFrequencia
+
+
 class SobrasRead(BaseModel):
     condutores: list[CondutorRead]
     veiculos_manha: list[VeiculoRead]
     veiculos_tarde: list[VeiculoRead]
+    # Folga/Falta lancadas no dia (ficam fora de `condutores`)
+    ausentes: list[CondutorAusenteRead] = []
+
+
+class FaltaLancar(BaseModel):
+    condutor_ids: list[int]
+    inicio: dt.date
+    fim: dt.date
+
+
+class FaltaLancada(BaseModel):
+    dias_lancados: int
+    dias_ferias_ignorados: int
+    carros_liberados: int
 
 
 # --------------------------------------------------------------------------

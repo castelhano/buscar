@@ -20,7 +20,12 @@ from app.services.exportacao import (
     nome_arquivo_seguro,
 )
 from app.services.dia import dia_semana_from_date
-from app.services.frequencia import INTERVALO_PADRAO_POR_PERIODO
+from app.services.frequencia import (
+    INTERVALO_PADRAO_POR_PERIODO,
+    TIPOS_AUSENCIA,
+    ausencias_do_dia,
+    condutores_indisponiveis,
+)
 from app.services.geracao import (
     _periodo_da_viagem,
     gerar_agendamento_dia,
@@ -148,6 +153,7 @@ class _ContextoDia:
     regioes_habilitadas: set[tuple[int, int]]
     nomes_regiao: dict[int, str]
     condutores_em_ferias: set[int]
+    condutores_ausentes: dict[int, models.StatusFrequencia]
     intervalos_condutor: dict[int, tuple[dt.time, dt.time] | None]
     conflitos_condutor: dict[int, models.ViagemDia]
     conflitos_veiculo: dict[int, models.ViagemDia]
@@ -243,6 +249,7 @@ def _construir_contexto_dia(
         regioes_habilitadas=regioes_habilitadas,
         nomes_regiao=nomes_regiao,
         condutores_em_ferias=condutores_em_ferias,
+        condutores_ausentes=ausencias_do_dia(db, data),
         intervalos_condutor=_intervalos_dos_condutores(db, condutor_ids, data),
         conflitos_condutor=_mapa_conflitos(viagens_do_dia, "condutor_id"),
         conflitos_veiculo=_mapa_conflitos(viagens_do_dia, "veiculo_id"),
@@ -285,6 +292,7 @@ def _serializar_viagem(viagem: models.ViagemDia, contexto: _ContextoDia) -> sche
         update={
             "passageiros": passageiros,
             "condutor_em_ferias": condutor_em_ferias,
+            "condutor_ausencia": contexto.condutores_ausentes.get(viagem.condutor_id) if viagem.condutor_id else None,
             "conflito_horario": bool(motivos_conflito),
             "motivo_conflito_horario": "; ".join(motivos_conflito) or None,
             "intervalo_inicio": intervalo[0] if intervalo else None,
@@ -457,6 +465,13 @@ def copiar_dia(payload: schemas.ViagemDiaCopiar, db: Session = Depends(get_db)):
         .all()
     )
 
+    # condutor de ferias/folga/falta no destino nao e copiado -- o carro vai
+    # sem condutor, pra atribuir outro na tela.
+    indisponiveis = condutores_indisponiveis(db, payload.data_destino)
+
+    def _condutor_no_destino(condutor_id: int | None) -> int | None:
+        return None if condutor_id in indisponiveis else condutor_id
+
     novas_viagens: list[models.ViagemDia] = []
     for ancora_id in ancora_ids:
         ancora = por_id[ancora_id]
@@ -466,7 +481,7 @@ def copiar_dia(payload: schemas.ViagemDiaCopiar, db: Session = Depends(get_db)):
             data=payload.data_destino,
             regiao_id=ancora.regiao_id,
             empresa_id=ancora.empresa_id,
-            condutor_id=ancora.condutor_id,
+            condutor_id=_condutor_no_destino(ancora.condutor_id),
             veiculo_id=ancora.veiculo_id,
             horario_saida=ancora.horario_saida,
             capacidade_usuarios=ancora.capacidade_usuarios,
@@ -485,7 +500,7 @@ def copiar_dia(payload: schemas.ViagemDiaCopiar, db: Session = Depends(get_db)):
                     data=payload.data_destino,
                     regiao_id=perna.regiao_id,
                     empresa_id=perna.empresa_id,
-                    condutor_id=perna.condutor_id,
+                    condutor_id=_condutor_no_destino(perna.condutor_id),
                     veiculo_id=perna.veiculo_id,
                     horario_saida=perna.horario_saida,
                     capacidade_usuarios=perna.capacidade_usuarios,
@@ -944,12 +959,7 @@ def sobras(data: dt.date, db: Session = Depends(get_db)):
             models.CondutorFerias.data_inicio <= data, models.CondutorFerias.data_fim >= data
         )
     }
-    em_folga = {
-        f.condutor_id
-        for f in db.query(models.Frequencia).filter(
-            models.Frequencia.data == data, models.Frequencia.tipo == models.StatusFrequencia.FOLGA
-        )
-    }
+    ausencias = ausencias_do_dia(db, data)
 
     condutores = (
         db.query(models.Condutor)
@@ -959,8 +969,17 @@ def sobras(data: dt.date, db: Session = Depends(get_db)):
     condutores_sobrando = [
         schemas.CondutorRead.model_validate(c)
         for c in condutores
-        if c.id not in usados_condutor and c.id not in em_folga and c.id not in em_ferias
+        if c.id not in usados_condutor and c.id not in ausencias and c.id not in em_ferias
     ]
+    por_id = {c.id: c for c in db.query(models.Condutor).filter(models.Condutor.id.in_(ausencias))} if ausencias else {}
+    ausentes = sorted(
+        (
+            schemas.CondutorAusenteRead(condutor=schemas.CondutorRead.model_validate(por_id[cid]), tipo=tipo)
+            for cid, tipo in ausencias.items()
+            if cid in por_id
+        ),
+        key=lambda a: (a.tipo.value, a.condutor.nome),
+    )
 
     veiculos = db.query(models.Veiculo).filter(models.Veiculo.status == models.StatusVeiculo.ATIVO).all()
     veiculos_sobrando_manha = [
@@ -974,6 +993,7 @@ def sobras(data: dt.date, db: Session = Depends(get_db)):
         condutores=condutores_sobrando,
         veiculos_manha=veiculos_sobrando_manha,
         veiculos_tarde=veiculos_sobrando_tarde,
+        ausentes=ausentes,
     )
 
 
@@ -1113,3 +1133,110 @@ def marcar_folga(condutor_id: int, data: dt.date, db: Session = Depends(get_db))
     db.commit()
     db.refresh(frequencia)
     return frequencia
+
+
+@router.post("/faltas", response_model=schemas.FaltaLancada)
+def lancar_falta(payload: schemas.FaltaLancar, db: Session = Depends(get_db)):
+    """Lanca Falta pra cada condutor em cada dia de [inicio, fim] e tira o
+    condutor dos carros desses dias (veiculo fica; o carro aparece "Sem
+    condutor" pra atribuir outro). Sobrescreve Folga ja lancada; dias de
+    ferias sao pulados (ferias prevalece). Se algum dia do periodo estiver
+    travado, nada e lancado.
+    """
+    if payload.fim < payload.inicio:
+        raise HTTPException(status_code=422, detail="Data fim deve ser maior ou igual a data inicio")
+    total_dias = (payload.fim - payload.inicio).days + 1
+    if total_dias > 366:
+        raise HTTPException(status_code=422, detail="Periodo maximo de lancamento e de 366 dias")
+    condutor_ids = list(dict.fromkeys(payload.condutor_ids))
+    if not condutor_ids:
+        raise HTTPException(status_code=400, detail="Nenhum condutor informado")
+    encontrados = {c.id for c in db.query(models.Condutor).filter(models.Condutor.id.in_(condutor_ids))}
+    faltando = [cid for cid in condutor_ids if cid not in encontrados]
+    if faltando:
+        raise HTTPException(status_code=404, detail=f"Condutor(es) nao encontrado(s): {faltando}")
+
+    dias = [payload.inicio + dt.timedelta(days=i) for i in range(total_dias)]
+    travados = sorted(
+        d.data for d in db.query(models.DiaTravado).filter(
+            models.DiaTravado.data >= payload.inicio, models.DiaTravado.data <= payload.fim
+        )
+    )
+    if travados:
+        lista = ", ".join(d.strftime("%d/%m/%Y") for d in travados)
+        raise HTTPException(status_code=409, detail=f"Dia(s) travado(s) no periodo: {lista}. Destrave para lancar a falta")
+
+    ferias = db.query(models.CondutorFerias).filter(
+        models.CondutorFerias.condutor_id.in_(condutor_ids),
+        models.CondutorFerias.data_inicio <= payload.fim,
+        models.CondutorFerias.data_fim >= payload.inicio,
+    ).all()
+    frequencias = {
+        (f.condutor_id, f.data): f
+        for f in db.query(models.Frequencia).filter(
+            models.Frequencia.condutor_id.in_(condutor_ids),
+            models.Frequencia.data >= payload.inicio,
+            models.Frequencia.data <= payload.fim,
+        )
+    }
+
+    dias_lancados = 0
+    dias_ferias_ignorados = 0
+    lancados: set[tuple[int, dt.date]] = set()
+    for condutor_id in condutor_ids:
+        for d in dias:
+            frequencia = frequencias.get((condutor_id, d))
+            em_ferias = any(f.condutor_id == condutor_id and f.data_inicio <= d <= f.data_fim for f in ferias)
+            if em_ferias or (frequencia is not None and frequencia.tipo == models.StatusFrequencia.FERIAS):
+                dias_ferias_ignorados += 1
+                continue
+            if frequencia is None:
+                db.add(models.Frequencia(condutor_id=condutor_id, data=d, tipo=models.StatusFrequencia.FALTA))
+            else:
+                frequencia.tipo = models.StatusFrequencia.FALTA
+                frequencia.hora_entrada = None
+                frequencia.intervalo_inicio = None
+                frequencia.intervalo_fim = None
+                frequencia.hora_saida = None
+            lancados.add((condutor_id, d))
+            dias_lancados += 1
+
+    blocos_liberados: set[int] = set()
+    viagens = db.query(models.ViagemDia).filter(
+        models.ViagemDia.condutor_id.in_(condutor_ids),
+        models.ViagemDia.data >= payload.inicio,
+        models.ViagemDia.data <= payload.fim,
+    ).all()
+    for v in viagens:
+        if (v.condutor_id, v.data) in lancados:
+            v.condutor_id = None
+            blocos_liberados.add(v.grupo_viagem_id or v.id)
+
+    db.commit()
+    return schemas.FaltaLancada(
+        dias_lancados=dias_lancados,
+        dias_ferias_ignorados=dias_ferias_ignorados,
+        carros_liberados=len(blocos_liberados),
+    )
+
+
+@router.delete("/condutor/{condutor_id}/ausencia", status_code=204)
+def desfazer_ausencia(condutor_id: int, data: dt.date, db: Session = Depends(get_db)):
+    """Remove a Folga/Falta lancada pro condutor nessa data (so esse dia).
+    Nao devolve o condutor aos carros de que foi retirado -- atribuir de novo
+    na tela, se for o caso. Ferias nao e desfeita por aqui.
+    """
+    _verificar_dia_destravado(db, data)
+    frequencia = (
+        db.query(models.Frequencia)
+        .filter(
+            models.Frequencia.condutor_id == condutor_id,
+            models.Frequencia.data == data,
+            models.Frequencia.tipo.in_(TIPOS_AUSENCIA),
+        )
+        .first()
+    )
+    if frequencia is None:
+        raise HTTPException(status_code=404, detail="Nenhuma folga/falta lancada para esse condutor nessa data")
+    db.delete(frequencia)
+    db.commit()
